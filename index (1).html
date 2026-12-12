@@ -176,18 +176,8 @@
         peer = null;
       }
 
-      // Reset state
-      isHost = false;
-      hostPeerId = null;
-      roomName = '';
-
-      // Clear URL and show join screen
-      history.replaceState(null, '', window.location.pathname);
-      callScreen.classList.add('hidden');
-      joinScreen.classList.remove('hidden');
-      roomInfo.classList.add('hidden');
-      remoteVideos.innerHTML = '';
-      document.getElementById('roomInput').value = '';
+      // Force full redirect to clean home page (no room params)
+      window.location.replace(window.location.pathname);
     }
 
     async function joinRoom() {
@@ -324,18 +314,8 @@
       });
     }
 
-    // Auto-join if room + host are in URL
-    window.addEventListener('load', () => {
-      const params = new URLSearchParams(window.location.search);
-      const r = params.get('room');
-      const h = params.get('host');
-      if (r) {
-        document.getElementById('roomInput').value = r;
-        if (h) {
-          // Will be handled inside joinRoom via URL
-        }
-      }
-    });
+    // No auto-join — user must click the button
+    // (prevents accidental rejoin after leaving)
   </script>
 </body>
 </html>
