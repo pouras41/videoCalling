@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>smolTol – HD Video Calls</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" />
+  <style>
+    body { background: #0f172a; overflow: hidden; }
+    video { object-fit: cover; background: #1e293b; }
+    #mainVideoContainer {
+      position: relative;
+      width: 100%;
+      height: calc(100vh - 80px);
+    }
+    #remoteVideos {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    #remoteVideos video {
+      width: 100%;
+      height: 100%;
+      max-height: 100%;
+    }
+    #localPreview {
+      position: absolute;
+      bottom: 90px;
+      right: 16px;
+      width: 140px;
+      height: 180px;
+      border-radius: 12px;
+      overflow: hidden;
+      border: 2px solid rgba(255,255,255,0.3);
+      box-shadow: 0 8px 24px rgba(0,0,0,0.5);
+      z-index: 10;
+    }
+    #localPreview video {
+      width: 100%;
+      height: 100%;
+      transform: scaleX(-1); /* mirror local preview */
+    }
+    @media (max-width: 640px) {
+      #localPreview {
+        width: 100px;
+        height: 140px;
+        bottom: 80px;
+        right: 12px;
+      }
+    }
+    .peer-label {
+      position: absolute;
+      bottom: 8px;
+      left: 8px;
+      background: rgba(0,0,0,0.6);
+      color: white;
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-size: 0.75rem;
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body class="text-slate-100 h-screen flex flex-col">
+
+  <header class="flex-shrink-0 p-3 flex justify-between items-center border-b border-slate-700 bg-slate-900/80 backdrop-blur">
+    <h1 class="text-lg font-bold flex items-center gap-2">
+      <i class="fas fa-video text-blue-400"></i> smolTol
+    </h1>
+    <div id="roomInfo" class="text-sm text-slate-400 hidden">
+      Room: <span id="roomIdDisplay" class="font-mono text-blue-300"></span>
+      <button onclick="copyLink()" class="ml-2 text-blue-400 hover:underline text-xs">Copy</button>
+    </div>
+  </header>
+
+  <!-- Join Screen -->
+  <div id="joinScreen" class="flex-1 flex items-center justify-center p-4">
+    <div class="bg-slate-800 p-6 sm:p-8 rounded-2xl shadow-2xl w-full max-w-md">
+      <h2 class="text-2xl font-semibold mb-6 text-center">Join a call</h2>
+      <input id="roomInput" type="text" placeholder="Enter room name" 
+             class="w-full p-3 rounded-lg bg-slate-700 border border-slate-600 mb-4 focus:outline-none focus:ring-2 focus:ring-blue-500" />
+      <button onclick="joinRoom()" 
+              class="w-full bg-blue-600 hover:bg-blue-500 py-3 rounded-lg font-medium transition">
+        Join Room
+      </button>
+      <p class="text-xs text-slate-400 mt-4 text-center">Or open a shared link</p>
+    </div>
+  </div>
+
+  <!-- Call Screen -->
+  <div id="callScreen" class="flex-1 flex flex-col hidden">
+    <div id="mainVideoContainer" class="flex-1 relative bg-black">
+      <div id="remoteVideos"></div>
+      <!-- Local small preview -->
+      <div id="localPreview">
+        <video id="localVideo" autoplay muted playsinline></video>
+        <span class="peer-label">You</span>
+      </div>
+    </div>
+
+    <!-- Controls -->
+    <div class="flex-shrink-0 p-3 bg-slate-900/90 backdrop-blur flex justify-center gap-5 border-t border-slate-700">
+      <button id="muteBtn" onclick="toggleMute()" class="w-12 h-12 rounded-full bg-slate-700 hover:bg-slate-600 flex items-center justify-center text-lg">
+        <i class="fas fa-microphone"></i>
+      </button>
+      <button id="videoBtn" onclick="toggleVideo()" class="w-12 h-12 rounded-full bg-slate-700 hover:bg-slate-600 flex items-center justify-center text-lg">
+        <i class="fas fa-video"></i>
+      </button>
+      <button onclick="leaveCall()" class="w-12 h-12 rounded-full bg-red-600 hover:bg-red-500 flex items-center justify-center text-lg">
+        <i class="fas fa-phone-slash"></i>
+      </button>
+    </div>
+  </div>
+
+  <script>
+    const localVideo = document.getElementById('localVideo');
+    const remoteVideos = document.getElementById('remoteVideos');
+    const joinScreen = document.getElementById('joinScreen');
+    const callScreen = document.getElementById('callScreen');
+    const roomInfo = document.getElementById('roomInfo');
+    const roomIdDisplay = document.getElementById('roomIdDisplay');
+
+    let peer;
+    let localStream;
+    let roomId;
+    let isHost = false;
+    const peers = {};
+    const peerIdsInRoom = new Set();
+
+    const mediaConstraints = {
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      video: {
+        width: { ideal: 1280, max: 1920 },
+        height: { ideal: 720, max: 1080 },
+        frameRate: { ideal: 30 },
+        facingMode: 'user'
+      }
+    };
+
+    const iceServers = [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' }
+      // Add free TURN from metered.ca here if needed
+    ];
+
+    async function initMedia() {
+      try {
+        localStream = await navigator.mediaDevices.getUserMedia(mediaConstraints);
+        localVideo.srcObject = localStream;
+      } catch (err) {
+        alert('Camera/Mic access needed: ' + err.message);
+        throw err;
+      }
+    }
+
+    function addRemoteVideo(peerId, stream) {
+      if (document.getElementById('remote-' + peerId)) return;
+
+      const container = document.createElement('div');
+      container.id = 'remote-' + peerId;
+      container.className = 'w-full h-full relative';
+
+      const video = document.createElement('video');
+      video.autoplay = true;
+      video.playsInline = true;
+      video.srcObject = stream;
+      video.className = 'w-full h-full';
+
+      const label = document.createElement('span');
+      label.className = 'peer-label';
+      label.textContent = peerId.slice(0, 8);
+
+      container.appendChild(video);
+      container.appendChild(label);
+      remoteVideos.appendChild(container);
+
+      if (!peers[peerId]) peers[peerId] = {};
+      peers[peerId].videoEl = container;
+    }
+
+    function removeRemoteVideo(peerId) {
+      const el = document.getElementById('remote-' + peerId);
+      if (el) el.remove();
+      delete peers[peerId];
+    }
+
+    async function joinRoom() {
+      roomId = document.getElementById('roomInput').value.trim() || Math.random().toString(36).slice(2, 8);
+      await initMedia();
+
+      peer = new Peer(roomId, { config: { iceServers } });
+
+      peer.on('open', (id) => {
+        isHost = true;
+        showCallScreen();
+      });
+
+      peer.on('error', (err) => {
+        if (err.type === 'unavailable-id') {
+          peer = new Peer(undefined, { config: { iceServers } });
+          peer.on('open', () => {
+            isHost = false;
+            showCallScreen();
+            connectToHost();
+          });
+        } else {
+          alert('Error: ' + err.type);
+        }
+      });
+
+      setupPeerHandlers();
+    }
+
+    function showCallScreen() {
+      joinScreen.classList.add('hidden');
+      callScreen.classList.remove('hidden');
+      roomInfo.classList.remove('hidden');
+      roomIdDisplay.textContent = roomId;
+      history.replaceState(null, '', `?room=${roomId}`);
+    }
+
+    function setupPeerHandlers() {
+      peer.on('call', (call) => {
+        call.answer(localStream);
+        call.on('stream', (stream) => addRemoteVideo(call.peer, stream));
+        call.on('close', () => removeRemoteVideo(call.peer));
+        if (!peers[call.peer]) peers[call.peer] = {};
+        peers[call.peer].call = call;
+      });
+
+      peer.on('connection', (conn) => {
+        conn.on('data', (data) => handleData(conn.peer, data));
+        conn.on('open', () => {
+          if (isHost) conn.send({ type: 'peers', peers: Array.from(peerIdsInRoom) });
+        });
+        if (!peers[conn.peer]) peers[conn.peer] = {};
+        peers[conn.peer].dataConn = conn;
+        peerIdsInRoom.add(conn.peer);
+      });
+    }
+
+    function connectToHost() {
+      const dataConn = peer.connect(roomId);
+      dataConn.on('open', () => {
+        if (!peers[roomId]) peers[roomId] = {};
+        peers[roomId].dataConn = dataConn;
+        peerIdsInRoom.add(roomId);
+      });
+      dataConn.on('data', (data) => handleData(roomId, data));
+
+      const call = peer.call(roomId, localStream);
+      call.on('stream', (stream) => addRemoteVideo(roomId, stream));
+      call.on('close', () => removeRemoteVideo(roomId));
+      if (!peers[roomId]) peers[roomId] = {};
+      peers[roomId].call = call;
+    }
+
+    function handleData(fromId, data) {
+      if (data.type === 'peers') {
+        data.peers.forEach(pid => {
+          if (pid !== peer.id && !peers[pid]) connectToPeer(pid);
+        });
+      }
+    }
+
+    function connectToPeer(targetId) {
+      const call = peer.call(targetId, localStream);
+      call.on('stream', (stream) => addRemoteVideo(targetId, stream));
+      call.on('close', () => removeRemoteVideo(targetId));
+      if (!peers[targetId]) peers[targetId] = {};
+      peers[targetId].call = call;
+
+      const dataConn = peer.connect(targetId);
+      peers[targetId].dataConn = dataConn;
+      peerIdsInRoom.add(targetId);
+    }
+
+    function toggleMute() {
+      if (!localStream) return;
+      const track = localStream.getAudioTracks()[0];
+      track.enabled = !track.enabled;
+      document.getElementById('muteBtn').innerHTML = track.enabled 
+        ? '<i class="fas fa-microphone"></i>' 
+        : '<i class="fas fa-microphone-slash text-red-400"></i>';
+    }
+
+    function toggleVideo() {
+      if (!localStream) return;
+      const track = localStream.getVideoTracks()[0];
+      track.enabled = !track.enabled;
+      document.getElementById('videoBtn').innerHTML = track.enabled 
+        ? '<i class="fas fa-video"></i>' 
+        : '<i class="fas fa-video-slash text-red-400"></i>';
+    }
+
+    function leaveCall() {
+      Object.values(peers).forEach(p => {
+        p.call?.close();
+        p.dataConn?.close();
+      });
+      peer?.destroy();
+      localStream?.getTracks().forEach(t => t.stop());
+      location.reload();
+    }
+
+    function copyLink() {
+      const url = window.location.origin + window.location.pathname + '?room=' + roomId;
+      navigator.clipboard.writeText(url).then(() => alert('Link copied!'));
+    }
+
+    const urlParams = new URLSearchParams(window.location.search);
+    if (urlParams.has('room')) {
+      document.getElementById('roomInput').value = urlParams.get('room');
+      setTimeout(joinRoom, 400);
+    }
+  </script>
+</body>
+</html>
